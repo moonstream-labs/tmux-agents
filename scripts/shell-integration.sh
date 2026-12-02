@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shell-integration.sh -- Wrapper functions for Claude Code and OpenCode
+# shell-integration.sh -- Wrapper functions for Claude Code, OpenCode and Codex
 # Source this file from your .zshrc or .bashrc:
 #   source /path/to/tmux-agents/scripts/shell-integration.sh
 #
@@ -156,29 +156,53 @@ opencode() {
 # Usage:
 #   codex <name> [args...]   Launch with an explicit display name "<name>"
 #   codex [args...]          Launch immediately (named from its own title)
-#   codex resume [args...]   Resume an existing session
+#   codex <subcommand> ...   Any real Codex subcommand (login, exec, resume,
+#                            debug, ...) runs exactly as typed
 #
 # Codex has no native session name, so the name is used only by tmux-agents for
 # the navigator/pill. Codex self-reports its tmux pane via $TMUX_PANE in its
 # lifecycle hooks, so no port/pane wiring is needed here. Approvals are left at
 # their default so the permission pill stays meaningful.
 # Use 'command codex' to bypass this wrapper.
+
+# _tmux_agents_codex_is_subcommand <word>
+# Succeeds when <word> is a Codex subcommand, or when that cannot be established.
+# It asks the binary instead of keeping a list: `codex help <word>` exits 0 for
+# a subcommand or alias and 2 for anything else (checked on codex-cli 0.172.0,
+# about 6 ms, reads and writes nothing). Only that exit status 2 means "not a
+# subcommand". A missing binary, a timeout or any other status counts as "is a
+# subcommand", so a broken probe leaves the arguments alone instead of eating
+# one of them.
+_tmux_agents_codex_is_subcommand() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 2 codex help "$1" >/dev/null 2>&1 </dev/null
+  else
+    command codex help "$1" >/dev/null 2>&1 </dev/null
+  fi
+  [[ $? -ne 2 ]]
+}
+
 codex() {
   local name=""
 
-  # Optional leading display name: `codex my-feature`. A bare `codex`, the
-  # 'resume'/'exec' subcommands, or a flag-first invocation start immediately;
-  # the name is then taken from Codex's own thread title.
-  case "${1:-}" in
-    "" | resume | exec | -*) ;;
-    *)
-      name="$1"
-      shift
-      ;;
-  esac
+  # Optional leading display name: `codex my-feature`. The first word is taken
+  # as a name, and removed from the arguments, only when ALL of these hold:
+  #   - it does not start with "-" (a flag-first launch has no name);
+  #   - stdin and stdout are a terminal, i.e. this can be an interactive launch
+  #     (so pipes, redirects and scripts always get their arguments untouched);
+  #   - it is not a Codex subcommand.
+  # Everything else reaches the real binary exactly as typed. Before this
+  # check only `resume` and `exec` were recognised, so `codex login status` ran
+  # `codex status`, which Codex takes as a PROMPT and starts a session with.
+  if [[ $# -gt 0 && "$1" != -* && -t 0 && -t 1 ]] && ! _tmux_agents_codex_is_subcommand "$1"; then
+    name="$1"
+    shift
+  fi
 
   # Pre-register the name with the agent server, keyed by this pane
-  # (fire-and-forget). The SessionStart hook claims it by pane target.
+  # (fire-and-forget). The SessionStart hook claims it by pane target. Outside
+  # tmux there is no pane to register, but the name is still removed above:
+  # passing it on would hand Codex the name as a prompt.
   if [[ -n "$name" && -n "${TMUX_PANE:-}" ]]; then
     curl -sf -X POST "$TMUX_AGENTS_SERVER/codex/register" \
       -H 'Content-Type: application/json' \
@@ -186,5 +210,6 @@ codex() {
       >/dev/null 2>&1 &
   fi
 
+  # Keep this the last statement: the function returns the real exit status.
   command codex "$@"
 }

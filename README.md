@@ -130,7 +130,24 @@ opencode                # Launch immediately (named from its title)
 codex my-fix            # Launch Codex with display name "my-fix"
 codex                   # Launch immediately (named from its title)
 codex resume            # Resume a Codex session
+codex login status      # Any subcommand runs exactly as typed
 ```
+
+A leading word is taken as a name only for an interactive launch. Real
+subcommands always reach the tool untouched, with nothing added and nothing
+registered:
+
+- **`codex`**: the wrapper asks the binary (`codex help <word>`, a few
+  milliseconds), so new Codex subcommands need no change here. A word is a name
+  only when it is not a subcommand and both stdin and stdout are a terminal;
+  piped, redirected and scripted calls are never altered.
+- **`claude`**: a fixed list in `scripts/shell-integration.sh`, because
+  `claude help <word>` succeeds for any word. When a Claude Code release adds a
+  command, add it to that list.
+
+`scripts/test-shell-integration.sh` checks all of this against stub programs,
+in both zsh and bash. It starts no session and contacts neither the server nor
+tmux, so it can be run at any time; run it after editing the wrappers.
 
 The `claude` wrapper also injects `--dangerously-skip-permissions`
 into every launch; the `codex` wrapper leaves approvals at their default so the
