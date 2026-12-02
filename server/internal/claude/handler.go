@@ -105,7 +105,12 @@ func (h *Handler) handleHook(w http.ResponseWriter, r *http.Request) {
 			// pane-less one is a session running outside tmux (or headless) that
 			// hooks made known; listing it would fill Recent with noise.
 			if sess.PaneTarget != "" {
-				h.reconciler.AddRecent(state.ToolClaude, sess.ID, sess.Name, sess.CWD, sess.PaneTarget)
+				// Recent resumes with a plain `claude -r <id>`, which looks in
+				// ~/.claude. A session from another configuration directory
+				// would not be found there, so it is not listed.
+				if sess.InDefaultConfigDir() {
+					h.reconciler.AddRecent(state.ToolClaude, sess.ID, sess.Name, sess.CWD, sess.PaneTarget)
+				}
 				changed = true
 			}
 			log.Printf("claude: session end id=%s name=%q pane=%q", payload.SessionID, sess.Name, sess.PaneTarget)

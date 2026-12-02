@@ -11,6 +11,41 @@ import (
 	"github.com/moonstream-labs/tmux-agents/internal/state"
 )
 
+// DefaultConfigDir is where claude keeps its files unless a process was
+// started with CLAUDE_CONFIG_DIR: ~/.claude.
+func DefaultConfigDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".claude")
+}
+
+// ProjectsDir returns the directory holding a config directory's transcripts.
+// An empty configDir means the default one.
+func ProjectsDir(configDir string) string {
+	if configDir == "" {
+		configDir = DefaultConfigDir()
+	}
+	if configDir == "" {
+		return ""
+	}
+	return filepath.Join(configDir, "projects")
+}
+
+// transcripts returns the transcript files of a session in a config directory.
+func transcripts(configDir, sessionID string) []string {
+	root := ProjectsDir(configDir)
+	if root == "" || sessionID == "" {
+		return nil
+	}
+	matches, err := filepath.Glob(filepath.Join(root, "*", sessionID+".jsonl"))
+	if err != nil {
+		return nil
+	}
+	return matches
+}
+
 // sessionFile is the structure of ~/.claude/sessions/<pid>.json
 type sessionFile struct {
 	PID       int    `json:"pid"`
@@ -66,32 +101,23 @@ func ScanActiveSessions(store *Store) {
 	}
 }
 
-// HasTranscript reports whether a session has a transcript on disk. The
+// HasTranscript reports whether a session has a transcript on disk, in the
+// config directory it runs under (configDir; empty means the default). The
 // throwaway id `claude --resume` runs under while its picker is open never gets
 // one, which is how a displaced placeholder is told apart from a real session
 // that ended.
-func HasTranscript(sessionID string) bool {
-	home, err := os.UserHomeDir()
-	if err != nil || sessionID == "" {
-		return false
-	}
-	matches, err := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", sessionID+".jsonl"))
-	return err == nil && len(matches) > 0
+func HasTranscript(configDir, sessionID string) bool {
+	return len(transcripts(configDir, sessionID)) > 0
 }
 
-// ScanSessionTitle reads the JSONL file for a session and extracts
-// the most recent custom-title entry.
-func ScanSessionTitle(sessionID string) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-
+// ScanSessionTitle reads the JSONL file for a session and extracts the most
+// recent custom-title entry. configDir is the Claude configuration directory
+// the session runs under; empty means the default.
+func ScanSessionTitle(configDir, sessionID string) (string, error) {
 	// Claude Code stores session JSONLs under project directories.
 	// We need to search all project dirs for this session ID.
-	pattern := filepath.Join(home, ".claude", "projects", "*", sessionID+".jsonl")
-	matches, err := filepath.Glob(pattern)
-	if err != nil || len(matches) == 0 {
+	matches := transcripts(configDir, sessionID)
+	if len(matches) == 0 {
 		return "", fmt.Errorf("no JSONL found for session %s", sessionID)
 	}
 

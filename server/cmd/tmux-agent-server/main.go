@@ -53,8 +53,8 @@ func main() {
 
 	// Recover existing Claude Code sessions.
 	claude.ScanActiveSessions(claudeStore)
-	for _, sess := range claudeStore.All() {
-		if title, err := claude.ScanSessionTitle(sess.ID); err == nil && title != "" {
+	for _, sess := range claudeStore.Sessions() {
+		if title, err := claude.ScanSessionTitle(sess.ConfigDir, sess.ID); err == nil && title != "" {
 			claudeStore.UpdateName(sess.ID, title)
 		}
 	}
@@ -63,7 +63,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := claude.WatchTitles(ctx, claudeStore, reconciler); err != nil {
+	// The watcher starts on ~/.claude/projects; the pane scanner tells it about
+	// any other configuration directory a bound session uses (OnScanDone).
+	titleWatcher, err := claude.StartTitleWatcher(ctx, claudeStore, reconciler)
+	if err != nil {
 		log.Printf("warning: claude title watcher failed: %v", err)
 	}
 
@@ -96,6 +99,7 @@ func main() {
 			"uptime":             time.Since(startTime).Seconds(),
 			"claude_sessions":    len(claudeStore.ActivePanes()),
 			"claude_unbound":     len(claudeStore.All()) - len(claudeStore.ActivePanes()),
+			"claude_config_dirs": claudeStore.ConfigDirs(),
 			"opencode_instances": len(opencodeStore.Ports()),
 			"codex_sessions":     len(codexStore.All()),
 		})
@@ -160,34 +164,66 @@ func main() {
 			// session id (`claude --resume` runs under a throwaway id while its
 			// picker is open; /clear starts a new one). The pid from the last
 			// scan makes the re-check a single file read.
+			//
+			// The session file is looked up in the process's OWN configuration
+			// directory (CLAUDE_CONFIG_DIR from its environment, else ~/.claude),
+			// so a session running in another one -- a dispatch role home -- is
+			// bound like any other.
 			cur, tracked := claudeStore.SessionForTarget(target)
 			sf := tmux.ClaudeSessionForPane(pid, cur.PID)
 			if sf == nil {
 				return
 			}
+			// A name the user gave (`claude -n`, /rename) is in the session file
+			// itself, so it is known from the first bind, before any transcript
+			// exists. The file is re-read every pass; the name is applied when
+			// the file's name changes (ApplyFileName), which also catches a
+			// rename the transcript watcher missed.
+			userName := sf.UserName()
 			if tracked && cur.ID == sf.SessionID && cur.PID == sf.PID {
-				return // unchanged -- the common case
+				// Same session as last pass -- the common case.
+				if claudeStore.ApplyFileName(cur.ID, userName) {
+					reconciler.Reconcile()
+					log.Printf("scanner: named claude session=%s pane=%s name=%q", cur.ID, target, userName)
+				}
+				return
 			}
 
-			sess, displaced, changed := claudeStore.Bind(sf.SessionID, sf.CWD, target, sf.PID)
+			sess, displaced, changed := claudeStore.Bind(sf.SessionID, sf.CWD, target, sf.PID, sf.ConfigDir)
 			if displaced != nil {
 				// The pane's previous session id is gone. A real session that
 				// ended belongs in Recent; a --resume placeholder (no transcript)
-				// does not.
-				if claude.HasTranscript(displaced.ID) {
+				// does not. Nor does a session from another configuration
+				// directory: Recent resumes with a plain `claude -r <id>`, which
+				// looks in ~/.claude and would not find it.
+				if displaced.InDefaultConfigDir() && claude.HasTranscript(displaced.ConfigDir, displaced.ID) {
 					reconciler.AddRecent(state.ToolClaude, displaced.ID, displaced.Name, displaced.CWD, target)
 				}
 				log.Printf("scanner: pane=%s switched claude session %s -> %s", target, displaced.ID, sf.SessionID)
 			}
-			if sess.Name == "" {
-				if title, err := claude.ScanSessionTitle(sf.SessionID); err == nil && title != "" {
+			if claudeStore.ApplyFileName(sf.SessionID, userName) {
+				changed = true
+			} else if sess.Name == "" && userName == "" {
+				if title, err := claude.ScanSessionTitle(sess.ConfigDir, sf.SessionID); err == nil && title != "" {
 					claudeStore.UpdateName(sf.SessionID, title)
 					changed = true
 				}
 			}
 			if changed {
 				reconciler.Reconcile()
-				log.Printf("scanner: bound claude session=%s pane=%s", sf.SessionID, target)
+				if sess.InDefaultConfigDir() {
+					log.Printf("scanner: bound claude session=%s pane=%s", sf.SessionID, target)
+				} else {
+					log.Printf("scanner: bound claude session=%s pane=%s config_dir=%s", sf.SessionID, target, sess.ConfigDir)
+				}
+			}
+		},
+		OnScanDone: func() {
+			// Follow the bound sessions: watch the transcript directory of every
+			// configuration directory in use, and stop watching the ones no
+			// session uses any more.
+			if titleWatcher != nil {
+				titleWatcher.Sync(claudeStore.ConfigDirs())
 			}
 		},
 		OnOpenCodeDiscovered: func(target string, port int) bool {
@@ -269,7 +305,9 @@ func main() {
 			// Check Claude store.
 			for _, s := range claudeStore.All() {
 				if s.PaneTarget == target {
-					reconciler.AddRecent(state.ToolClaude, s.ID, s.Name, s.CWD, s.PaneTarget)
+					if s.InDefaultConfigDir() { // see the note on Recent in OnClaudePane
+						reconciler.AddRecent(state.ToolClaude, s.ID, s.Name, s.CWD, s.PaneTarget)
+					}
 					claudeStore.Remove(s.ID)
 					log.Printf("scanner: pruned claude session=%s pane=%s", s.ID, target)
 					reconciler.Reconcile()

@@ -210,6 +210,20 @@ for them. Set `@agents-nav-key-table` to `prefix` to bind under the prefix inste
 flash `name (i/n)` on each step (off by default — the focus change is usually
 feedback enough; `(i/n)` is the part the `%N` order doesn't otherwise surface).
 
+### Sessions in another configuration directory
+
+A Claude Code session started with `CLAUDE_CONFIG_DIR=<dir>` keeps its files
+under `<dir>` instead of `~/.claude`. Such a session is followed like any other
+when it runs in a tmux pane: the server reads the directory from the process
+itself, so there is nothing to configure and no list of directories to keep.
+Its name comes from `claude -n <name>` or `/rename`. It still needs the hooks
+from step 2 in its own settings for its state to update, and it is not added
+to the Recent list when it ends (Recent resumes from `~/.claude`).
+
+`scripts/test-claude-config-dir.sh` checks this end to end with stand-in
+processes, in a separate tmux server and against a test build of the server on
+its own port, so it is safe to run beside live sessions.
+
 ### Session naming
 
 - At launch (optional): `claude my-name`, `opencode my-name`, or `codex my-name`

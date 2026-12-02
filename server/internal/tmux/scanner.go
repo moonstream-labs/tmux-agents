@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -85,15 +86,76 @@ func ResolvePaneTarget(paneID string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// ClaudeSessionFile is the structure of ~/.claude/sessions/<pid>.json.
+// ClaudeSessionFile is the structure of <config dir>/sessions/<pid>.json, the
+// file a running claude process keeps about itself. <config dir> is ~/.claude
+// unless the process was started with CLAUDE_CONFIG_DIR.
 type ClaudeSessionFile struct {
 	PID       int    `json:"pid"`
 	SessionID string `json:"sessionId"`
 	CWD       string `json:"cwd"`
+	// Name is the session's display name and NameSource says who set it:
+	// "user" for `claude -n <name>` and /rename.
+	Name       string `json:"name"`
+	NameSource string `json:"nameSource"`
+	// ConfigDir is not in the file. It is the Claude configuration directory
+	// the file was found in, i.e. where this process keeps its transcripts.
+	ConfigDir string `json:"-"`
+}
+
+// UserName returns the display name if the user set it (`-n`, /rename), or "".
+// A name from any other source is ignored, so only a deliberate name is shown.
+func (sf *ClaudeSessionFile) UserName() string {
+	if sf == nil || sf.NameSource != "user" {
+		return ""
+	}
+	return sf.Name
+}
+
+// DefaultClaudeConfigDir is where claude keeps its files when CLAUDE_CONFIG_DIR
+// is not set: ~/.claude.
+func DefaultClaudeConfigDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".claude")
+}
+
+// readEnviron returns a process's environment block (NUL-separated KEY=VALUE
+// entries, as the kernel recorded it when the program started). A variable so
+// tests can stand in for /proc.
+var readEnviron = func(pid int) ([]byte, error) {
+	return os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+}
+
+// ClaudeConfigDirForPID returns the Claude configuration directory a process
+// uses: the CLAUDE_CONFIG_DIR it was started with, else the default. The
+// process is asked, instead of keeping a list of directories, because tools
+// such as dispatch create a directory per role and remove it again.
+func ClaudeConfigDirForPID(pid int) string {
+	data, err := readEnviron(pid)
+	if err != nil {
+		return DefaultClaudeConfigDir()
+	}
+	for _, kv := range bytes.Split(data, []byte{0}) {
+		v, ok := bytes.CutPrefix(kv, []byte("CLAUDE_CONFIG_DIR="))
+		if !ok || len(v) == 0 {
+			continue
+		}
+		dir := string(v)
+		if !filepath.IsAbs(dir) {
+			// A relative value is relative to where the process was started.
+			if cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid)); err == nil {
+				dir = filepath.Join(cwd, dir)
+			}
+		}
+		return filepath.Clean(dir)
+	}
+	return DefaultClaudeConfigDir()
 }
 
 // FindClaudeSessionForPaneTree walks the process tree under panePID and
-// tries to find a matching ~/.claude/sessions/<pid>.json file.
+// tries to find a matching <config dir>/sessions/<pid>.json file.
 func FindClaudeSessionForPaneTree(panePID int) *ClaudeSessionFile {
 	// Try the pane PID directly (when claude is the pane command).
 	if sf, err := ReadClaudeSessionByPID(panePID); err == nil {
@@ -108,14 +170,15 @@ func FindClaudeSessionForPaneTree(panePID int) *ClaudeSessionFile {
 	return nil
 }
 
-// ReadClaudeSessionByPID reads ~/.claude/sessions/<pid>.json.
+// ReadClaudeSessionByPID reads the session file of process pid from that
+// process's own configuration directory (see ClaudeConfigDirForPID).
 func ReadClaudeSessionByPID(pid int) (*ClaudeSessionFile, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
+	dir := ClaudeConfigDirForPID(pid)
+	if dir == "" {
+		return nil, fmt.Errorf("no claude config dir for pid %d", pid)
 	}
 
-	path := filepath.Join(home, ".claude", "sessions", fmt.Sprintf("%d.json", pid))
+	path := filepath.Join(dir, "sessions", fmt.Sprintf("%d.json", pid))
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -128,6 +191,7 @@ func ReadClaudeSessionByPID(pid int) (*ClaudeSessionFile, error) {
 	if sf.PID == 0 {
 		sf.PID = pid
 	}
+	sf.ConfigDir = dir
 	return &sf, nil
 }
 
@@ -237,6 +301,20 @@ func DiscoverOpenCodePort(panePID int) (int, bool) {
 	}
 
 	return 0, false
+}
+
+// claudeVersionRe matches a bare version number such as "2.1.334".
+var claudeVersionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// isClaudeCommand reports whether a pane's current command may be a claude
+// process. Normally that command is "claude". But ~/.local/bin/claude is a link
+// to a file named after the version (…/versions/2.1.334), and a launcher that
+// resolves the link before running it gets a process, and so a pane command,
+// named "2.1.334". Treating a bare version number as a candidate costs nothing
+// for anything else: a pane is only ever bound if its process has a claude
+// session file.
+func isClaudeCommand(cmd string) bool {
+	return cmd == "claude" || claudeVersionRe.MatchString(cmd)
 }
 
 var codexRolloutRe = regexp.MustCompile(`([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$`)
@@ -357,6 +435,11 @@ type ScannerCallbacks struct {
 	// OnPaneGone is called when a previously tracked pane no longer runs an agent.
 	OnPaneGone func(target string)
 
+	// OnScanDone is called at the end of every scan, after all discovery and
+	// prune callbacks. The server uses it for work that depends on the set of
+	// sessions as a whole (which directories to watch for titles).
+	OnScanDone func()
+
 	// GetTrackedTargets returns all pane targets currently tracked by any store.
 	GetTrackedTargets func() []string
 }
@@ -399,7 +482,11 @@ func scanOnce(cb ScannerCallbacks) {
 	agentPanes := make(map[string]bool)
 
 	for _, p := range panes {
-		switch p.Command {
+		cmd := p.Command
+		if isClaudeCommand(cmd) {
+			cmd = "claude"
+		}
+		switch cmd {
 		case "claude":
 			agentPanes[p.Target] = true
 			if cb.OnClaudePane != nil {
@@ -437,5 +524,9 @@ func scanOnce(cb ScannerCallbacks) {
 				}
 			}
 		}
+	}
+
+	if cb.OnScanDone != nil {
+		cb.OnScanDone()
 	}
 }

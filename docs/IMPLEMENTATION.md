@@ -27,7 +27,8 @@ main
  │   POST /codex/register      (pre-registration from codex wrapper)
  │   GET  /healthz
  │
- ├─ claude.WatchTitles         (fsnotify on ~/.claude/projects/*/*.jsonl)
+ ├─ claude.TitleWatcher        (fsnotify on <config dir>/projects/*/*.jsonl: ~/.claude always,
+ │                              plus the config dir of every bound session)
  ├─ claude.ScanActiveSessions  (startup: scan ~/.claude/sessions/*.json)
  ├─ tmux.RunScanner            (periodic 5s: pane discovery + target assignment)
  ├─ [per OC instance] sse.Client (GET /event on OpenCode server)
@@ -130,12 +131,17 @@ minutes of silence.
 ### Session Identity
 
 - Hook payloads include `session_id` (UUID) and `cwd`
-- Active sessions discoverable from `~/.claude/sessions/<pid>.json`
+- Active sessions discoverable from `<config dir>/sessions/<pid>.json`. The
+  file also carries the session's `name` and `nameSource` (`"user"` for
+  `claude -n` and `/rename`)
+- **`<config dir>` is per process.** It is `~/.claude` unless the process was
+  started with `CLAUDE_CONFIG_DIR`; see Configuration directories below
 - **A claude process does not keep one session id for life.** `claude --resume`
   runs under a throwaway id (one with no transcript) while its picker is open,
   then rewrites `<pid>.json` with the chosen session's id; `/clear` starts a new
   id the same way
-- Session names stored as `custom-title` entries in `~/.claude/projects/<project>/<sessionId>.jsonl`
+- Session names stored as `custom-title` entries in `<config dir>/projects/<project>/<sessionId>.jsonl`
+  (the first line of the transcript, and re-appended as it grows)
 
 ### Pane Correlation
 
@@ -144,7 +150,8 @@ pass, for **every** pane running `claude`, it resolves which session the pane's
 process is running *now* and calls `Store.Bind`:
 
 1. First sight: walk the pane's process tree to the claude pid and read its
-   `~/.claude/sessions/<pid>.json`.
+   `<config dir>/sessions/<pid>.json`, where `<config dir>` comes from that
+   process's own environment.
 2. Later passes: re-read that pid's file directly — one file read. The tree walk
    is the fallback when the pid is no longer alive under the pane.
 3. `Bind` keeps pane↔session one-to-one: a *different* session bound to the pane
@@ -160,9 +167,60 @@ The `claude` shell wrapper (which shadows the real binary and injects
 `--dangerously-skip-permissions`) pre-registers `{name, pane_target, cwd}` via
 `POST /claude/register`; `Bind` claims that name by exact pane target.
 
+### Configuration directories
+
+A claude process started with `CLAUDE_CONFIG_DIR=<dir>` keeps everything under
+`<dir>` instead of `~/.claude`: its session file, its transcripts, its settings.
+dispatch runs each agent role this way, in a generated "role home" under
+`~/.local/state/dispatch/<owner>/<repo>/…/home/…`, and role homes are created
+and removed as cycles open and close. So the server keeps no list of
+directories. It asks each process:
+
+- **Resolving.** `tmux.ClaudeConfigDirForPID` reads `CLAUDE_CONFIG_DIR` from
+  `/proc/<pid>/environ` (the environment the process was started with; readable
+  because it is the same user) and falls back to `~/.claude`.
+  `ReadClaudeSessionByPID` reads the session file from there and returns the
+  directory with it.
+- **Recording.** `Store.Bind` stores the directory on the session
+  (`Session.ConfigDir`; empty means not known yet and is treated as the
+  default). `HasTranscript` and `ScanSessionTitle` take it as their first
+  argument, so a session's transcript is looked up where that session keeps it.
+- **Watching.** After every pane scan (`OnScanDone`) the title watcher is
+  synced to `Store.ConfigDirs()`, the non-default directories that bound
+  sessions use: a directory's `projects/` is watched from the session's first
+  scan and dropped when its last session is gone. A `projects/` that does not
+  exist yet is retried on each sync, and a title written before the watch was
+  in place is read at that moment (catch-up), so nothing is missed in between.
+- **Recent.** A session from a non-default directory is not added to Recent
+  when it ends: Recent resumes with a plain `claude -r <id>`, which looks in
+  `~/.claude` and would not find it.
+- **What stays invisible.** Binding starts from a tmux pane whose command is
+  `claude`. A headless `claude -p` in no pane is never bound, whatever directory
+  it uses and even though it writes a session file there; a hook from one only
+  creates a pane-less session, which is never shown and is pruned after ten
+  minutes. Startup recovery (`ScanActiveSessions`) still reads only
+  `~/.claude/sessions`; a live session elsewhere is bound by the first pane scan.
+
+What a launcher has to do for its interactive session to appear: claude must be
+the pane's foreground command (exec it; do not keep the launcher in front as the
+parent), the session needs the six HTTP hooks for its state to follow, and a
+name is best given with `-n`. The pane command is normally `claude`. Started
+through the resolved path of the `~/.local/bin/claude` link, the process is
+named after the version (`2.1.334`); the scanner accepts a bare version number
+too (`isClaudeCommand`), since a pane is only bound if its process has a claude
+session file.
+
 ### Title Propagation
 
-fsnotify watches `~/.claude/projects/*/` for JSONL writes. On write, tails last lines for `custom-title` entries and updates session name.
+Two sources, both for names the user chose:
+
+- **The transcript.** fsnotify watches `<config dir>/projects/*/` for JSONL
+  writes. On write, the last lines are checked for a `custom-title` entry.
+- **The session file.** Its `name` (when `nameSource` is `"user"`) is read on
+  every pane scan. It is applied when the file's name changes, not on every
+  pass (`Store.ApplyFileName`), so it names a session at first bind, before any
+  transcript exists, and catches a rename the watcher missed, without undoing a
+  newer name that arrived through the transcript.
 
 ## 4. OpenCode Integration
 
@@ -271,7 +329,7 @@ hash, so editing the shim command requires re-trusting.
 
 Background goroutine (5s interval) runs `tmux list-panes -a`. For each pane:
 
-- Running `claude`: on every pass, resolves the session the pane's process is running now from `~/.claude/sessions/<pid>.json` and (re)binds the pane to it (see Pane Correlation)
+- Running `claude`: on every pass, resolves the session the pane's process is running now from `<config dir>/sessions/<pid>.json` (the process's own config dir) and (re)binds the pane to it (see Pane Correlation and Configuration directories)
 - Running `opencode`: discovers `--port` flag from `/proc/<pid>/cmdline`, registers SSE connection
 - Running `codex`: resolves the exact session id from the codex process's open rollout fd, registers the (idle) session, and titles it from the threads DB by id; state comes from hooks; the session is pruned when the pane disappears (Codex has no `SessionEnd`)
 

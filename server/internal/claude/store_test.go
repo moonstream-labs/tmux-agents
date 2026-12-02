@@ -18,7 +18,7 @@ func activeRow(t *testing.T, s *Store) state.PaneRow {
 
 func TestBindCreatesSessionOnPane(t *testing.T) {
 	s := NewStore()
-	sess, displaced, changed := s.Bind("sid", "/proj", "w:1.1", 42)
+	sess, displaced, changed := s.Bind("sid", "/proj", "w:1.1", 42, "")
 	if !changed || displaced != nil {
 		t.Fatalf("first bind: changed=%v displaced=%v", changed, displaced)
 	}
@@ -33,8 +33,8 @@ func TestBindCreatesSessionOnPane(t *testing.T) {
 
 func TestBindIsIdempotent(t *testing.T) {
 	s := NewStore()
-	s.Bind("sid", "/proj", "w:1.1", 42)
-	_, displaced, changed := s.Bind("sid", "/proj", "w:1.1", 42)
+	s.Bind("sid", "/proj", "w:1.1", 42, "")
+	_, displaced, changed := s.Bind("sid", "/proj", "w:1.1", 42, "")
 	if changed || displaced != nil {
 		t.Fatalf("re-bind of the same session: changed=%v displaced=%v", changed, displaced)
 	}
@@ -45,9 +45,9 @@ func TestBindIsIdempotent(t *testing.T) {
 // when a session is picked the process switches id. The pane must follow.
 func TestBindDisplacesStaleSessionOnSamePane(t *testing.T) {
 	s := NewStore()
-	s.Bind("placeholder", "/home/u", "config:4.1", 100)
+	s.Bind("placeholder", "/home/u", "config:4.1", 100, "")
 
-	sess, displaced, changed := s.Bind("real", "/home/u", "config:4.1", 100)
+	sess, displaced, changed := s.Bind("real", "/home/u", "config:4.1", 100, "")
 	if !changed {
 		t.Fatal("switching the pane's session must report a change")
 	}
@@ -81,7 +81,7 @@ func TestHookStateSurvivesUntilBind(t *testing.T) {
 		t.Fatalf("pane-less session must not appear in ActivePanes, got %d", n)
 	}
 
-	s.Bind("real", "/home/u", "config:4.1", 100)
+	s.Bind("real", "/home/u", "config:4.1", 100, "")
 	if row := activeRow(t, s); row.State != state.StateRunning {
 		t.Fatalf("state after bind = %q, want running (the held hook state)", row.State)
 	}
@@ -94,7 +94,7 @@ func TestHookStateSurvivesUntilBind(t *testing.T) {
 // arrives, then the scanner re-checks the pane.
 func TestIncidentPlaceholderThenHookThenRebind(t *testing.T) {
 	s := NewStore()
-	s.Bind("placeholder", "/home/u", "config:4.1", 100)
+	s.Bind("placeholder", "/home/u", "config:4.1", 100, "")
 
 	// UserPromptSubmit for the real id (what the hook handler does).
 	s.Ensure("real", "/home/u")
@@ -104,7 +104,7 @@ func TestIncidentPlaceholderThenHookThenRebind(t *testing.T) {
 	}
 
 	// Scanner re-check: the pane's process now reports the real id.
-	_, displaced, _ := s.Bind("real", "/home/u", "config:4.1", 100)
+	_, displaced, _ := s.Bind("real", "/home/u", "config:4.1", 100, "")
 	if displaced == nil || displaced.ID != "placeholder" {
 		t.Fatalf("placeholder should be displaced, got %+v", displaced)
 	}
@@ -116,9 +116,9 @@ func TestIncidentPlaceholderThenHookThenRebind(t *testing.T) {
 
 func TestBindFollowsSessionToNewTarget(t *testing.T) {
 	s := NewStore()
-	s.Bind("sid", "/proj", "w:2.1", 42)
+	s.Bind("sid", "/proj", "w:2.1", 42, "")
 	// renumber-windows rewrote the target.
-	_, displaced, changed := s.Bind("sid", "/proj", "w:1.1", 42)
+	_, displaced, changed := s.Bind("sid", "/proj", "w:1.1", 42, "")
 	if !changed || displaced != nil {
 		t.Fatalf("retarget: changed=%v displaced=%v", changed, displaced)
 	}
@@ -133,11 +133,11 @@ func TestBindClaimsPendingNameByPane(t *testing.T) {
 	s.AddPending("first", "w:1.1", "/proj")
 	s.AddPending("second", "w:2.1", "/proj")
 
-	sess, _, _ := s.Bind("b", "/proj", "w:2.1", 2)
+	sess, _, _ := s.Bind("b", "/proj", "w:2.1", 2, "")
 	if sess.Name != "second" {
 		t.Fatalf("pane w:2.1 got name %q, want second", sess.Name)
 	}
-	sess, _, _ = s.Bind("a", "/proj", "w:1.1", 1)
+	sess, _, _ = s.Bind("a", "/proj", "w:1.1", 1, "")
 	if sess.Name != "first" {
 		t.Fatalf("pane w:1.1 got name %q, want first", sess.Name)
 	}
@@ -146,7 +146,7 @@ func TestBindClaimsPendingNameByPane(t *testing.T) {
 	s.AddPending("unused", "w:3.1", "/proj")
 	s.Ensure("c", "/proj")
 	s.UpdateName("c", "titled")
-	sess, _, _ = s.Bind("c", "/proj", "w:3.1", 3)
+	sess, _, _ = s.Bind("c", "/proj", "w:3.1", 3, "")
 	if sess.Name != "titled" {
 		t.Fatalf("named session was renamed to %q", sess.Name)
 	}
@@ -157,7 +157,7 @@ func TestSessionForTarget(t *testing.T) {
 	if _, ok := s.SessionForTarget("w:1.1"); ok {
 		t.Fatal("empty store should have no session for a target")
 	}
-	s.Bind("sid", "/proj", "w:1.1", 42)
+	s.Bind("sid", "/proj", "w:1.1", 42, "")
 	got, ok := s.SessionForTarget("w:1.1")
 	if !ok || got.ID != "sid" || got.PID != 42 {
 		t.Fatalf("SessionForTarget = %+v, %v", got, ok)
@@ -168,7 +168,7 @@ func TestPrunePaneless(t *testing.T) {
 	s := NewStore()
 	s.Ensure("headless-old", "/x")
 	s.Ensure("headless-fresh", "/x")
-	s.Bind("bound-old", "/x", "w:1.1", 1)
+	s.Bind("bound-old", "/x", "w:1.1", 1, "")
 
 	old := time.Now().Add(-time.Hour)
 	s.sessions["headless-old"].UpdatedAt = old

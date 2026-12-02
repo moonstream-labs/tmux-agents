@@ -48,7 +48,7 @@ func TestHookForUnboundSessionIsHeldNotDropped(t *testing.T) {
 	}
 
 	// The scanner binds the pane on its next pass; the state must already be right.
-	store.Bind("real", "/home/u", "w:1.1", 1)
+	store.Bind("real", "/home/u", "w:1.1", 1, "")
 	if row := activeRow(t, store); row.State != state.StateRunning {
 		t.Fatalf("state after bind = %q, want running", row.State)
 	}
@@ -59,12 +59,12 @@ func TestHookForUnboundSessionIsHeldNotDropped(t *testing.T) {
 func TestHooksUnderNewSessionIDReachThePaneAfterRebind(t *testing.T) {
 	store, rec := NewStore(), &fakeReconciler{}
 	h := NewHandler(store, rec)
-	store.Bind("placeholder", "/home/u", "config:4.1", 100)
+	store.Bind("placeholder", "/home/u", "config:4.1", 100, "")
 
 	postHook(t, h, "UserPromptSubmit", "real")
 	postHook(t, h, "PreToolUse", "real")
 
-	_, displaced, _ := store.Bind("real", "/home/u", "config:4.1", 100) // scanner re-check
+	_, displaced, _ := store.Bind("real", "/home/u", "config:4.1", 100, "") // scanner re-check
 	if displaced == nil || displaced.ID != "placeholder" {
 		t.Fatalf("placeholder should be displaced, got %+v", displaced)
 	}
@@ -86,7 +86,7 @@ func TestPermissionHooksSetPermissionState(t *testing.T) {
 	for _, event := range []string{"PermissionRequest", "Notification"} {
 		store, rec := NewStore(), &fakeReconciler{}
 		h := NewHandler(store, rec)
-		store.Bind("sid", "/home/u", "w:1.1", 1)
+		store.Bind("sid", "/home/u", "w:1.1", 1, "")
 
 		postHook(t, h, event, "sid")
 		if row := activeRow(t, store); row.State != state.StatePermission {
@@ -109,7 +109,7 @@ func TestSessionEndRecordsOnlyVisibleSessions(t *testing.T) {
 		t.Fatalf("a pane-less session must not be added to Recent, got %v", rec.recents)
 	}
 
-	store.Bind("visible", "/home/u", "w:1.1", 1)
+	store.Bind("visible", "/home/u", "w:1.1", 1, "")
 	postHook(t, h, "SessionEnd", "visible")
 	if len(rec.recents) != 1 || rec.recents[0] != "visible" {
 		t.Fatalf("recents = %v, want [visible]", rec.recents)

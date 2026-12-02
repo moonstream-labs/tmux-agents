@@ -12,10 +12,20 @@ type Session struct {
 	Name       string
 	PaneTarget string
 	CWD        string
-	// PID is the claude process whose ~/.claude/sessions/<pid>.json named this
-	// session (0 if unknown). The scanner re-reads that file each pass to notice
-	// the process switching to a different session.
-	PID       int
+	// PID is the claude process whose <config dir>/sessions/<pid>.json named
+	// this session (0 if unknown). The scanner re-reads that file each pass to
+	// notice the process switching to a different session.
+	PID int
+	// ConfigDir is the Claude configuration directory the session's process
+	// uses, learned from the process when its pane is bound. Empty means not
+	// known yet, which is treated as the default (~/.claude). It is where the
+	// session's transcript, and so its title, is looked up.
+	ConfigDir string
+	// FileName is the user-given name last read from the session file. It is
+	// kept so that the file's name is applied when IT changes, not on every
+	// scan: a rename that arrived through the transcript is then never undone
+	// by an older value still sitting in the file.
+	FileName  string
 	State     state.SessionState
 	UpdatedAt time.Time
 }
@@ -111,7 +121,7 @@ func (s *Store) SessionForTarget(target string) (Session, bool) {
 //
 // It returns a copy of the bound session, the displaced session (nil if none),
 // and whether anything visible changed.
-func (s *Store) Bind(sessionID, cwd, target string, pid int) (Session, *Session, bool) {
+func (s *Store) Bind(sessionID, cwd, target string, pid int, configDir string) (Session, *Session, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -142,6 +152,9 @@ func (s *Store) Bind(sessionID, cwd, target string, pid int) (Session, *Session,
 	}
 	if pid != 0 {
 		sess.PID = pid
+	}
+	if configDir != "" {
+		sess.ConfigDir = configDir
 	}
 	if cwd != "" && sess.CWD != cwd {
 		sess.CWD = cwd
@@ -230,6 +243,28 @@ func (s *Store) UpdateName(sessionID, name string) bool {
 	return true
 }
 
+// ApplyFileName takes a user-given name read from a session's own session file
+// (`claude -n`, /rename). It is applied only when it differs from the name last
+// read from that file, and it reports whether the visible name changed.
+func (s *Store) ApplyFileName(sessionID, name string) bool {
+	if name == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok || sess.FileName == name {
+		return false
+	}
+	sess.FileName = name
+	if sess.Name == name {
+		return false
+	}
+	sess.Name = name
+	sess.UpdatedAt = time.Now()
+	return true
+}
+
 func (s *Store) AddPending(name, paneTarget, cwd string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -288,6 +323,43 @@ func (s *Store) ActivePanes() []state.PaneRow {
 		})
 	}
 	return rows
+}
+
+// Sessions returns a copy of every session, bound or not.
+func (s *Store) Sessions() []Session {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Session, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		out = append(out, *sess)
+	}
+	return out
+}
+
+// ConfigDirs returns the distinct non-default configuration directories of the
+// sessions currently bound to a pane. These are the extra places the title
+// watcher has to watch; a directory drops out when its last session ends.
+func (s *Store) ConfigDirs() []string {
+	def := DefaultConfigDir()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	seen := make(map[string]bool)
+	var dirs []string
+	for _, sess := range s.sessions {
+		d := sess.ConfigDir
+		if sess.PaneTarget == "" || d == "" || d == def || seen[d] {
+			continue
+		}
+		seen[d] = true
+		dirs = append(dirs, d)
+	}
+	return dirs
+}
+
+// InDefaultConfigDir reports whether a session runs under the default Claude
+// configuration directory (or one not known yet).
+func (sess Session) InDefaultConfigDir() bool {
+	return sess.ConfigDir == "" || sess.ConfigDir == DefaultConfigDir()
 }
 
 func (s *Store) All() []*Session {

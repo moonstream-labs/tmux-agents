@@ -84,6 +84,8 @@ func TestIsDescendant(t *testing.T) {
 func TestClaudeSessionForPaneRereadsChangedSessionID(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// No process here has CLAUDE_CONFIG_DIR, whatever this test was started with.
+	fakeEnviron(t, nil)
 	dir := filepath.Join(home, ".claude", "sessions")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
