@@ -17,6 +17,10 @@ TMUX_AGENTS_SERVER="${TMUX_AGENTS_SERVER:-http://127.0.0.1:7077}"
 #   claude [args...]          Launch immediately (named from its title / /rename)
 #   claude -r <id>            Resume a session
 #   claude -c                 Continue most recent session
+#   claude <subcommand> ...   Any real subcommand (auth, mcp, purge, ...) runs
+#                             exactly as typed
+#   claude -p ...             Print mode and other non-interactive calls keep
+#                             their own permission settings (nothing is added)
 claude() {
   local name=""
 
@@ -29,12 +33,13 @@ claude() {
   #
   # The list is static because the CLI offers no cheap way to ask: `claude help
   # <word>` exits 0 for any word. It was checked against `claude --help` on
-  # 2.1.334 (2026-12-02); `project` is not in that help text but is a real
-  # command (`claude project --help` prints its own usage). When a new release
-  # adds a command, add it here. To test a word:
+  # 2.1.334 (2026-12-02). `daemon`, `project` and `sandbox` are not in that help
+  # text but are real commands (`claude sandbox --help` prints its own usage),
+  # so none of the words below can be used as a session name. When a new
+  # release adds a command, add it here. To test a word:
   #   claude <word> --help | head -1     # "Usage: claude <word> ..." = a command
   case "${1:-}" in
-    agents|attach|auth|auto-mode|doctor|gateway|help|import|install|logs|mcp|plugin|plugins|project|purge|respawn|rm|setup-token|stop|kill|ultrareview|update|upgrade)
+    agents|attach|auth|auto-mode|daemon|doctor|gateway|help|import|install|logs|mcp|plugin|plugins|project|purge|respawn|rm|sandbox|setup-token|stop|kill|ultrareview|update|upgrade)
       command claude "$@"
       return
       ;;
@@ -61,10 +66,28 @@ claude() {
     fi
   fi
 
+  # --dangerously-skip-permissions is added for interactive sessions only: a
+  # person at a terminal who can see what the session does. It is NOT added
+  # when the call is non-interactive, so a script or a one-shot `claude -p`
+  # typed in this shell runs with the permissions it asked for and no more:
+  #   - print mode: -p / --print, alone or inside a short-flag group (-pc);
+  #   - stdin or stdout is not a terminal (piped, redirected, run by a script);
+  #   - a flag that only prints something and exits (--version, --help).
+  local skip_permissions=true arg
+  [[ -t 0 && -t 1 ]] || skip_permissions=false
+  for arg in "$@"; do
+    case "$arg" in
+      -p|--print|-v|--version|-h|--help) skip_permissions=false ;;
+      --*) ;;                       # any other long option
+      -*[!a-zA-Z]*) ;;              # not a plain group of short flags
+      -*p*) skip_permissions=false ;;
+    esac
+  done
+
   # Build the command using 'command' to call the real binary.
   local -a cmd=(command claude)
   [[ -n "$name" ]] && cmd+=(-n "$name")
-  cmd+=(--dangerously-skip-permissions)
+  [[ "$skip_permissions" == true ]] && cmd+=(--dangerously-skip-permissions)
   cmd+=("$@")
 
   "${cmd[@]}"

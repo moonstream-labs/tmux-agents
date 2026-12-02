@@ -143,14 +143,18 @@ registered:
   piped, redirected and scripted calls are never altered.
 - **`claude`**: a fixed list in `scripts/shell-integration.sh`, because
   `claude help <word>` succeeds for any word. When a Claude Code release adds a
-  command, add it to that list.
+  command, add it to that list. The list includes three commands that
+  `claude --help` does not show (`daemon`, `project`, `sandbox`), so those
+  words cannot be session names.
 
 `scripts/test-shell-integration.sh` checks all of this against stub programs,
 in both zsh and bash. It starts no session and contacts neither the server nor
 tmux, so it can be run at any time; run it after editing the wrappers.
 
 The `claude` wrapper also injects `--dangerously-skip-permissions`
-into every launch; the `codex` wrapper leaves approvals at their default so the
+into every interactive launch. It adds nothing to a non-interactive call: print
+mode (`-p` / `--print`), a call whose stdin or stdout is not a terminal, or
+`--version` / `--help`. The `codex` wrapper leaves approvals at their default so the
 permission pill stays meaningful (the pill shows Codex's own live session title; a
 `codex <name>` wrapper name is used until Codex assigns one). All wrappers register
 the session with the

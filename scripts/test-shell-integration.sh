@@ -5,8 +5,9 @@
 #   scripts/test-shell-integration.sh        run everything, exit 0 if all pass
 #
 # What it checks: for each way of calling `codex` or `claude`, which arguments
-# the real program would receive, what exit status comes back, and whether a
-# name was registered with the agent server.
+# the real program would receive (including whether --dangerously-skip-permissions
+# was added), what exit status comes back, and whether a name was registered
+# with the agent server.
 #
 # It is safe to run at any time. It never starts a Claude or Codex session and
 # never talks to the tmux-agents server or to tmux:
@@ -169,6 +170,8 @@ t "agents --json"           tty "$C"  'claude agents --json'           'STUB: 2:
 t "auth login"              tty "$C"  'claude auth login'              'STUB: 2: [auth] [login] | rc=7'                   NONE
 t "project (hidden command)" tty "$C" 'claude project list'            'STUB: 2: [project] [list] | rc=7'                 NONE
 t "update"                  pipe ""   'claude update'                  'STUB: 1: [update] | rc=7'                         NONE
+t "daemon (hidden command)" tty "$C"  'claude daemon status'           'STUB: 2: [daemon] [status] | rc=7'                NONE
+t "sandbox (hidden command)" tty "$C" 'claude sandbox'                 'STUB: 1: [sandbox] | rc=7'                        NONE
 
 echo "claude: session launches (unchanged behaviour)"
 t "name, in tmux: -n added and registered" \
@@ -177,13 +180,30 @@ t "name, in tmux: -n added and registered" \
 t "bare launch"             tty "$C"  'claude'                         'STUB: 1: [--dangerously-skip-permissions] | rc=7' NONE
 t "continue"                tty "$C"  'claude -c'                      'STUB: 2: [--dangerously-skip-permissions] [-c] | rc=7' NONE
 t "resume by id"            tty "$C"  'claude -r abc'                  'STUB: 3: [--dangerously-skip-permissions] [-r] [abc] | rc=7' NONE
-# Flag-first, non-interactive calls keep every argument, in order. They also
-# still get --dangerously-skip-permissions put in front; whether they should is
-# an open question for the operator, so this records today's behaviour.
-t "print mode keeps its arguments" \
-                            pipe ""   'claude -p "hello there"'        'STUB: 3: [--dangerously-skip-permissions] [-p] [hello there] | rc=7' NONE
+
+echo "claude: non-interactive calls get nothing added"
+t "print mode at a terminal" \
+                            tty "$C"  'claude -p "hello there"'        'STUB: 2: [-p] [hello there] | rc=7'               NONE
+t "--print"                 tty "$C"  'claude --print "hi"'            'STUB: 2: [--print] [hi] | rc=7'                   NONE
+t "-p inside a flag group"  tty "$C"  'claude -cp "hi"'                'STUB: 2: [-cp] [hi] | rc=7'                       NONE
+t "-p after other options"  tty "$C"  'claude --model m -p "hi"'       'STUB: 4: [--model] [m] [-p] [hi] | rc=7'          NONE
+t "--version"               tty "$C"  'claude --version'               'STUB: 1: [--version] | rc=7'                      NONE
+t "--help"                  tty "$C"  'claude --help'                  'STUB: 1: [--help] | rc=7'                         NONE
 t "print mode, long form"   pipe ""   'CLAUDE_CONFIG_DIR=/x claude -p --resume u --output-format stream-json --verbose "go"' \
-                                      'STUB: 8: [--dangerously-skip-permissions] [-p] [--resume] [u] [--output-format] [stream-json] [--verbose] [go] CLAUDE_CONFIG_DIR=/x | rc=7' NONE
+                                      'STUB: 7: [-p] [--resume] [u] [--output-format] [stream-json] [--verbose] [go] CLAUDE_CONFIG_DIR=/x | rc=7' NONE
+t "print mode with agent and schema" \
+                            pipe ""   'claude -p --session-id u --agent reviewer --json-schema s.json --add-dir /x' \
+                                      'STUB: 9: [-p] [--session-id] [u] [--agent] [reviewer] [--json-schema] [s.json] [--add-dir] [/x] | rc=7' NONE
+t "piped prompt"            pipe "$C" 'echo "prompt" | claude -p --output-format stream-json --verbose' \
+                                      'STUB: 4: [-p] [--output-format] [stream-json] [--verbose] | rc=7'                  NONE
+t "not a terminal, no -p"   pipe "$C" 'claude -c'                      'STUB: 1: [-c] | rc=7'                             NONE
+t "stdout redirected"       tty "$C"  'claude -c > "$OUT"; r=$?; cat "$OUT"; (exit $r)' \
+                                      'STUB: 1: [-c] | rc=7'                                                              NONE
+# These look a little like -p but are not print mode, so the session flag stays.
+t "a long option containing p" \
+                            tty "$C"  'claude --permission-mode plan'  'STUB: 3: [--dangerously-skip-permissions] [--permission-mode] [plan] | rc=7' NONE
+t "an option value containing p" \
+                            tty "$C"  'claude -r session-p1'           'STUB: 3: [--dangerously-skip-permissions] [-r] [session-p1] | rc=7' NONE
 
 echo "real codex: the probe's contract"
 if [[ -n "$real_codex" ]]; then
