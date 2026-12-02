@@ -18,7 +18,8 @@
 #   - The last section asks the real `codex` three `codex help <word>`
 #     questions, which read and write nothing. It is skipped if codex is absent.
 # Every case runs twice, in `zsh -f` and in `bash --norc`, because the file is
-# sourced by either. Cases marked tty run under script(1) so that stdin and
+# sourced by either. Those shells have no aliases, so one further section loads
+# the file with global aliases defined and in a real interactive zsh. Cases marked tty run under script(1) so that stdin and
 # stdout are a terminal, which is what a person typing the command has.
 set -u
 
@@ -204,6 +205,33 @@ t "a long option containing p" \
                             tty "$C"  'claude --permission-mode plan'  'STUB: 3: [--dangerously-skip-permissions] [--permission-mode] [plan] | rc=7' NONE
 t "an option value containing p" \
                             tty "$C"  'claude -r session-p1'           'STUB: 3: [--dangerously-skip-permissions] [-r] [session-p1] | rc=7' NONE
+
+echo "zsh: the file still loads when option words are global aliases"
+# zsh expands a global alias wherever its word stands alone, including inside a
+# function body while the file is being read. An unquoted `-h` or `--help` in a
+# case pattern then becomes a parse error and none of the functions get defined.
+if command -v zsh >/dev/null 2>&1; then
+  got="$(env -i HOME="$HOME" PATH="$T/bin:/usr/bin:/bin" REPO="$repo" STUB_LOG="$LOG" TMUX_AGENTS_SERVER=http://127.0.0.1:1 zsh -f -c '
+    # The realistic case: help and version flags piped through a pager.
+    for w in -h --help -v --version -V; do
+      alias -g -- "$w=$w 2>&1 | cat"
+    done
+    . "$REPO/scripts/shell-integration.sh" || echo "LOAD FAILED"
+    whence -w claude codex opencode' 2>&1 | paste -sd'|' | sed 's/|/ | /g')"
+  want='claude: function | codex: function | opencode: function'
+  if [[ "$got" == "$want" ]]; then pass=$((pass + 1))
+  else fail=$((fail + 1)); printf 'FAIL [zsh] load with global aliases\n     expected: %s\n     got:      %s\n' "$want" "$got"; fi
+  # And the real thing: if this machine'"'"'s interactive zsh sources the file,
+  # a fresh interactive shell must end up with the functions.
+  zrc="${ZDOTDIR:-$HOME}/.zshrc"; [[ -r "$zrc" ]] || zrc="$HOME/.config/zsh/.zshrc"
+  if [[ -r "$zrc" ]] && grep -q "shell-integration.sh" "$zrc"; then
+    got="$(zsh -ic 'whence -w claude codex opencode' </dev/null 2>/dev/null | grep -oE '(claude|codex|opencode): [a-z]+' | paste -sd'|' | sed 's/|/ | /g')"
+    if [[ "$got" == "$want" ]]; then pass=$((pass + 1))
+    else fail=$((fail + 1)); printf 'FAIL [zsh] a fresh interactive shell on this machine does not define the functions\n     expected: %s\n     got:      %s\n' "$want" "$got"; fi
+  else
+    echo "  skipped the interactive-shell check: $zrc does not source this file"
+  fi
+fi
 
 echo "real codex: the probe's contract"
 if [[ -n "$real_codex" ]]; then

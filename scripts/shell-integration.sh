@@ -77,7 +77,12 @@ claude() {
   [[ -t 0 && -t 1 ]] || skip_permissions=false
   for arg in "$@"; do
     case "$arg" in
-      -p|--print|-v|--version|-h|--help) skip_permissions=false ;;
+      # The option words are quoted on purpose, here and in opencode() below.
+      # zsh expands a GLOBAL alias wherever its word stands alone, even inside
+      # a function body as it is read, and `alias -g -- --help='--help | bat'`
+      # is a common one. Unquoted, that turns this line into a parse error and
+      # the whole file fails to load. A quoted word is never alias-expanded.
+      '-p'|'--print'|'-v'|'--version'|'-h'|'--help') skip_permissions=false ;;
       --*) ;;                       # any other long option
       -*[!a-zA-Z]*) ;;              # not a plain group of short flags
       -*p*) skip_permissions=false ;;
@@ -114,8 +119,8 @@ opencode() {
   local prev=""
   for arg in "$@"; do
     case "$arg" in
-      -s|--session) resuming=true ;;
-      -c|--continue) resuming=true ;;
+      '-s'|'--session') resuming=true ;;
+      '-c'|'--continue') resuming=true ;;
       *)
         if [[ "$prev" == "-s" || "$prev" == "--session" ]]; then
           resume_sid="$arg"
