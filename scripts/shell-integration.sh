@@ -20,6 +20,26 @@ TMUX_AGENTS_SERVER="${TMUX_AGENTS_SERVER:-http://127.0.0.1:7077}"
 claude() {
   local name=""
 
+  # Subcommands must reach the real CLI untouched. Without this guard the name
+  # logic below eats them: `claude auth login --email x` becomes
+  # `claude -n auth --dangerously-skip-permissions login --email x`, which dies
+  # with "unknown option '--email'" and registers a phantom agent named "auth".
+  # Subcommands get no -n, no --dangerously-skip-permissions and no
+  # registration, none of which apply to a non-session invocation.
+  #
+  # The list is static because the CLI offers no cheap way to ask: `claude help
+  # <word>` exits 0 for any word. It was checked against `claude --help` on
+  # 2.1.334 (2026-12-02); `project` is not in that help text but is a real
+  # command (`claude project --help` prints its own usage). When a new release
+  # adds a command, add it here. To test a word:
+  #   claude <word> --help | head -1     # "Usage: claude <word> ..." = a command
+  case "${1:-}" in
+    agents|attach|auth|auto-mode|doctor|gateway|help|import|install|logs|mcp|plugin|plugins|project|purge|respawn|rm|setup-token|stop|kill|ultrareview|update|upgrade)
+      command claude "$@"
+      return
+      ;;
+  esac
+
   # Optional leading session name: `claude my-feature`. A bare `claude` starts
   # immediately; its name then comes from the session title (custom-title via
   # /rename), which the title watcher and pane scanner pick up.
