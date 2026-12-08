@@ -144,6 +144,44 @@ func main() {
 		}
 	}()
 
+	// Status follower: once a second, read what each bound claude process says
+	// about itself in its session file ("busy", "idle", "waiting") and let that
+	// correct the state the hooks implied (see Session.resolve). This is what
+	// keeps a pane on "permission" for as long as a prompt is actually open:
+	// hooks alone cannot, because the main thread and every background agent
+	// of a session report under one id, and the next tool call by any of them
+	// used to overwrite a prompt another one was still waiting on. Cost: one
+	// small file read per bound session per second.
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			changed := false
+			for _, s := range claudeStore.Sessions() {
+				if s.PID == 0 || s.PaneTarget == "" {
+					continue
+				}
+				sf, err := tmux.ReadClaudeSessionFile(s.ConfigDir, s.PID)
+				if err != nil || sf.SessionID != s.ID {
+					// No file, or the process has moved on to another session
+					// (the scanner re-binds the pane on its next pass).
+					continue
+				}
+				if claudeStore.ApplyFileStatus(s.ID, sf.Status, sf.StatusTime()) {
+					changed = true
+				}
+			}
+			if changed {
+				reconciler.Reconcile()
+			}
+		}
+	}()
+
 	// Pane scanner: discover unwrapped sessions, prune dead panes.
 	go tmux.RunScanner(ctx, 5*time.Second, tmux.ScannerCallbacks{
 		// Publish the target→pane-id (%N) map each scan; the reconciler stamps

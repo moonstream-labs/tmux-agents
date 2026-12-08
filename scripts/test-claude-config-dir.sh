@@ -151,6 +151,37 @@ hook sess-headless UserPromptSubmit; wait_s 1
 check "a hook from the headless process does not make it appear" \
   "$(sqlite3 "$T/state/state.db" "SELECT count(*) FROM panes WHERE session_id='sess-headless';")" "0"
 
+echo "state follows the session file's own status, which outranks a later hook"
+# The process writes "status" into its session file; the server reads it about
+# once a second. "waiting" means a dialog is open. One session reports under one
+# id for its main thread and every background agent, so while an agent's prompt
+# is open, tool-call hooks from the others keep arriving. They must not hide it.
+REVIEWER="$T/dispatch/o/r/14/home/reviewer"
+status_file() { # status, waitingFor ("" for none): rewrites the reviewer's session file
+  local now; now="$(date +%s%3N)"
+  printf '{"pid":%s,"sessionId":"sess-reviewer","cwd":"/repo","kind":"interactive","name":"ta-test-reviewer","nameSource":"user","status":"%s","statusUpdatedAt":%s%s}\n' \
+    "$P_VER" "$1" "$now" "${2:+,\"waitingFor\":\"$2\"}" > "$REVIEWER/sessions/$P_VER.json"
+}
+hook_agent() { curl -sf -X POST "$URL/claude/hook" -H 'Content-Type: application/json' \
+           -d "{\"session_id\":\"$1\",\"cwd\":\"/repo\",\"hook_event_name\":\"$2\",\"agent_id\":\"a1b2c3\",\"agent_type\":\"general-purpose\"}" >/dev/null; }
+R="sess-reviewer|ta-test-reviewer"
+status_file busy; hook sess-reviewer UserPromptSubmit; wait_s 2
+check "busy in the file, prompt submitted: running"                     "$(row "$T_VER")" "$R|running"
+hook_agent sess-reviewer PermissionRequest; status_file waiting "permission prompt"; wait_s 2
+check "an agent asks permission, the file says waiting: permission"     "$(row "$T_VER")" "$R|permission"
+hook sess-reviewer PreToolUse; wait_s 1
+check "the main thread's next tool call does not hide the open prompt"  "$(row "$T_VER")" "$R|permission"
+hook_agent sess-reviewer PreToolUse; hook sess-reviewer PreToolUse; wait_s 2
+check "nor do further tool calls, a second later"                       "$(row "$T_VER")" "$R|permission"
+status_file busy; wait_s 2
+check "the prompt is answered (file says busy): running, with no hook"  "$(row "$T_VER")" "$R|running"
+hook_agent sess-reviewer Stop; wait_s 1
+check "a background agent finishing does not idle the session"          "$(row "$T_VER")" "$R|running"
+status_file waiting "permission prompt"; wait_s 2
+check "a prompt that sends no permission hook is still shown"           "$(row "$T_VER")" "$R|permission"
+status_file idle; wait_s 2
+check "refused with Esc (file says idle, no Stop hook): idle"           "$(row "$T_VER")" "$R|idle"
+
 echo "renames"
 transcript_title "$DIRECTOR" -repo sess-director renamed-in-transcript; wait_s 2
 check "a rename written to a role-home transcript is seen at once"      "$(row "$T_DIR")"  "sess-director|renamed-in-transcript|idle"

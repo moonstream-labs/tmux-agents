@@ -25,9 +25,66 @@ type Session struct {
 	// kept so that the file's name is applied when IT changes, not on every
 	// scan: a rename that arrived through the transcript is then never undone
 	// by an older value still sitting in the file.
-	FileName  string
-	State     state.SessionState
-	UpdatedAt time.Time
+	FileName string
+	// State is what the pane shows. It is derived (see resolve) from the two
+	// things the server hears about a session:
+	//
+	//   - hooks: hookState is the state the last hook implied, hookAt when it
+	//     arrived. Instant, but a session has ONE stream of hooks for its main
+	//     thread and all its background agents, so "the last hook" says little
+	//     about the session as a whole.
+	//   - the process's own session file: fileStatus ("busy", "idle",
+	//     "waiting") and fileStatusAt, when the process says it changed. Read
+	//     about once a second; it is the process's own account of itself.
+	State        state.SessionState
+	hookState    state.SessionState
+	hookAt       time.Time
+	fileStatus   string
+	fileStatusAt time.Time
+	UpdatedAt    time.Time
+}
+
+// resolve recomputes State from the hook state and the session file's status,
+// and reports whether it changed.
+//
+//   - The file says "waiting": a dialog is open and needs the user. That is
+//     shown whatever the hooks say. This is the case that was wrong before
+//     2026-12-07: a background agent's permission prompt set the state, and
+//     the next tool call by the main thread or another agent, seconds later,
+//     set it back to running while the prompt was still on screen.
+//   - Otherwise the newer of the two wins. A hook is usually first (it is
+//     instant); the file corrects it when it speaks later, e.g. "busy" the
+//     moment a prompt is answered, or "idle" after a prompt is refused with
+//     Esc, for which no hook is sent at all.
+//   - A file with no status (an older Claude Code) leaves the hooks in charge.
+func (sess *Session) resolve() bool {
+	st := sess.hookState
+	switch sess.fileStatus {
+	case "waiting":
+		st = state.StatePermission
+	case "busy":
+		if !sess.fileStatusAt.Before(sess.hookAt) {
+			st = state.StateRunning
+		}
+	case "idle":
+		if !sess.fileStatusAt.Before(sess.hookAt) {
+			st = state.StateIdle
+		}
+	}
+	changed := st != sess.State
+	sess.State = st
+	return changed
+}
+
+// newSession returns a session in the state every new session starts in.
+func newSession(id, cwd string) *Session {
+	return &Session{
+		ID:        id,
+		CWD:       cwd,
+		State:     state.StateIdle,
+		hookState: state.StateIdle,
+		UpdatedAt: time.Now(),
+	}
 }
 
 // pendingReg is a pre-registration from the claude() wrapper, made before the
@@ -69,9 +126,46 @@ func (s *Store) SetState(sessionID string, st state.SessionState) bool {
 	if !ok {
 		return false
 	}
-	sess.State = st
+	sess.hookState = st
+	sess.hookAt = time.Now()
+	sess.resolve()
+	sess.UpdatedAt = sess.hookAt
+	return sess.PaneTarget != ""
+}
+
+// ApplyFileStatus records what the session's process says about itself in its
+// session file (status, and when it last changed) and reports whether that
+// changed what a pane shows. An empty status (the file has none) is ignored.
+// Called about once a second for every bound session, so it does nothing when
+// the file says what it said last time.
+func (s *Store) ApplyFileStatus(sessionID, status string, at time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok || status == "" {
+		return false
+	}
+	if sess.fileStatus == status && sess.fileStatusAt.Equal(at) {
+		return false
+	}
+	sess.fileStatus, sess.fileStatusAt = status, at
+	if !sess.resolve() {
+		return false
+	}
 	sess.UpdatedAt = time.Now()
 	return sess.PaneTarget != ""
+}
+
+// MarkUnknown sets a session's state to "unknown": it was found already
+// running when the server started, and nothing has been heard from it yet. Its
+// session file, read moments later, replaces this with the real state.
+func (s *Store) MarkUnknown(sessionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sess, ok := s.sessions[sessionID]; ok {
+		sess.hookState = state.StateUnknown
+		sess.State = state.StateUnknown
+	}
 }
 
 // Ensure makes sure a session exists for sessionID, creating a pane-less one if
@@ -85,12 +179,7 @@ func (s *Store) Ensure(sessionID, cwd string) bool {
 	if _, ok := s.sessions[sessionID]; ok {
 		return false
 	}
-	s.sessions[sessionID] = &Session{
-		ID:        sessionID,
-		CWD:       cwd,
-		State:     state.StateIdle,
-		UpdatedAt: time.Now(),
-	}
+	s.sessions[sessionID] = newSession(sessionID, cwd)
 	return true
 }
 
@@ -138,11 +227,7 @@ func (s *Store) Bind(sessionID, cwd, target string, pid int, configDir string) (
 
 	sess, ok := s.sessions[sessionID]
 	if !ok {
-		sess = &Session{
-			ID:        sessionID,
-			State:     state.StateIdle,
-			UpdatedAt: time.Now(),
-		}
+		sess = newSession(sessionID, "")
 		s.sessions[sessionID] = sess
 		changed = true
 	}
@@ -202,12 +287,7 @@ func (s *Store) Register(sessionID, cwd string) *Session {
 		return sess
 	}
 
-	sess := &Session{
-		ID:        sessionID,
-		CWD:       cwd,
-		State:     state.StateIdle,
-		UpdatedAt: time.Now(),
-	}
+	sess := newSession(sessionID, cwd)
 
 	// Try to claim a pending registration.
 	if reg, idx := s.matchPending(cwd); reg != nil {

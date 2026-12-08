@@ -7,8 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
-
-	"github.com/moonstream-labs/tmux-agents/internal/state"
 )
 
 // DefaultConfigDir is where claude keeps its files unless a process was
@@ -95,7 +93,7 @@ func ScanActiveSessions(store *Store) {
 		}
 
 		sess := store.Register(sf.SessionID, sf.CWD)
-		sess.State = state.StateUnknown
+		store.MarkUnknown(sf.SessionID)
 		sess.PID = sf.PID
 		log.Printf("claude: recovered session id=%s cwd=%s pid=%d", sf.SessionID, sf.CWD, sf.PID)
 	}

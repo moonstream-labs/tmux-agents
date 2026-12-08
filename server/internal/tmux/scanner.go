@@ -97,9 +97,26 @@ type ClaudeSessionFile struct {
 	// "user" for `claude -n <name>` and /rename.
 	Name       string `json:"name"`
 	NameSource string `json:"nameSource"`
+	// Status is what the process itself says it is doing: "busy", "idle", or
+	// "waiting" while a dialog that needs the user is open (WaitingFor then
+	// says which, e.g. "permission prompt"). StatusUpdatedAt is when it last
+	// changed, in milliseconds since the epoch. Claude Code rewrites the file
+	// the moment the status changes; versions that predate the field leave all
+	// three empty.
+	Status          string `json:"status"`
+	WaitingFor      string `json:"waitingFor"`
+	StatusUpdatedAt int64  `json:"statusUpdatedAt"`
 	// ConfigDir is not in the file. It is the Claude configuration directory
 	// the file was found in, i.e. where this process keeps its transcripts.
 	ConfigDir string `json:"-"`
+}
+
+// StatusTime is when the file's status last changed (zero if it does not say).
+func (sf *ClaudeSessionFile) StatusTime() time.Time {
+	if sf.StatusUpdatedAt <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(sf.StatusUpdatedAt)
 }
 
 // UserName returns the display name if the user set it (`-n`, /rename), or "".
@@ -178,7 +195,18 @@ func ReadClaudeSessionByPID(pid int) (*ClaudeSessionFile, error) {
 		return nil, fmt.Errorf("no claude config dir for pid %d", pid)
 	}
 
-	path := filepath.Join(dir, "sessions", fmt.Sprintf("%d.json", pid))
+	return ReadClaudeSessionFile(dir, pid)
+}
+
+// ReadClaudeSessionFile reads <configDir>/sessions/<pid>.json. An empty
+// configDir means the default one. Unlike ReadClaudeSessionByPID it does not
+// look at the process at all, so it is cheap enough to call every second for a
+// session whose configuration directory is already known.
+func ReadClaudeSessionFile(configDir string, pid int) (*ClaudeSessionFile, error) {
+	if configDir == "" {
+		configDir = DefaultClaudeConfigDir()
+	}
+	path := filepath.Join(configDir, "sessions", fmt.Sprintf("%d.json", pid))
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -191,7 +219,7 @@ func ReadClaudeSessionByPID(pid int) (*ClaudeSessionFile, error) {
 	if sf.PID == 0 {
 		sf.PID = pid
 	}
-	sf.ConfigDir = dir
+	sf.ConfigDir = configDir
 	return &sf, nil
 }
 

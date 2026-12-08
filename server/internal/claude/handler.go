@@ -15,6 +15,10 @@ type hookPayload struct {
 	HookEventName  string `json:"hook_event_name"`
 	ToolName       string `json:"tool_name,omitempty"`
 	PermissionMode string `json:"permission_mode,omitempty"`
+	// AgentID is set when the hook fired inside a background agent (a subagent
+	// or teammate) of the session, and empty for its main thread. Every agent
+	// of a session reports under the session's own id.
+	AgentID string `json:"agent_id,omitempty"`
 	// Notification-specific
 	NotificationType string `json:"type,omitempty"`
 }
@@ -97,7 +101,19 @@ func (h *Handler) handleHook(w http.ResponseWriter, r *http.Request) {
 		changed = h.setState(payload, state.StatePermission)
 
 	case "Stop":
-		changed = h.setState(payload, state.StateIdle)
+		// Only the main thread's Stop means the session has finished its turn.
+		// A background agent's Stop arrives under the same session id (with
+		// agent_id set) while the main thread and the other agents may still be
+		// working; taking it for the session's would show a busy session as
+		// idle. The main thread is woken when its agents finish and sends its
+		// own Stop after that.
+		if payload.AgentID == "" {
+			changed = h.setState(payload, state.StateIdle)
+		}
+
+	case "SubagentStop":
+		// Not configured as a hook today; named so that enabling it later is
+		// not logged as unhandled. Same reasoning as an agent's Stop above.
 
 	case "SessionEnd":
 		if sess := h.store.Remove(payload.SessionID); sess != nil {
