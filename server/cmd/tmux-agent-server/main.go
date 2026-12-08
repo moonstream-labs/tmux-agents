@@ -155,6 +155,13 @@ func main() {
 	go func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
+		// What each session was last seen waiting for ("" = not waiting), so
+		// that every wait is logged once, with its reason. Any "waiting" is
+		// shown as permission, and the process waits for more than tool
+		// permissions (a settings dialog after a turn was seen on 2026-12-08);
+		// the log is how to tell which kinds occur, should one prove too noisy
+		// to show.
+		waitingFor := map[string]string{}
 		for {
 			select {
 			case <-ctx.Done():
@@ -162,6 +169,7 @@ func main() {
 			case <-ticker.C:
 			}
 			changed := false
+			seen := map[string]bool{}
 			for _, s := range claudeStore.Sessions() {
 				if s.PID == 0 || s.PaneTarget == "" {
 					continue
@@ -172,8 +180,29 @@ func main() {
 					// (the scanner re-binds the pane on its next pass).
 					continue
 				}
+				seen[s.ID] = true
+				reason := ""
+				if sf.Status == "waiting" {
+					reason = sf.WaitingFor
+					if reason == "" {
+						reason = "(no reason given)"
+					}
+				}
+				if reason != waitingFor[s.ID] {
+					if reason != "" {
+						log.Printf("claude: session=%s pane=%s is waiting for the user: %s", s.ID, s.PaneTarget, reason)
+					} else {
+						log.Printf("claude: session=%s pane=%s is no longer waiting (now %s)", s.ID, s.PaneTarget, sf.Status)
+					}
+					waitingFor[s.ID] = reason
+				}
 				if claudeStore.ApplyFileStatus(s.ID, sf.Status, sf.StatusTime()) {
 					changed = true
+				}
+			}
+			for id := range waitingFor {
+				if !seen[id] {
+					delete(waitingFor, id) // the session ended or lost its pane
 				}
 			}
 			if changed {
